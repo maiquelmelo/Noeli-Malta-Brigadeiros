@@ -1,33 +1,32 @@
-name: Publicar ambientes no GitHub Pages
+name: Validar e publicar ambientes no GitHub Pages
 
 on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/pages-environments.yml'
+      - '.github/dependabot.yml'
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: github-pages
-  cancel-in-progress: true
+permissions: {}
 
 jobs:
-  deploy:
-    if: github.ref == 'refs/heads/main'
+  package:
+    name: Validar artefato do Pages
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: read
     steps:
       - name: Obter versão de produção
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
           path: dist
           fetch-depth: 1
           persist-credentials: false
@@ -62,6 +61,49 @@ jobs:
         with:
           path: dist
 
+      - name: Validar conteúdo do artefato
+        run: |
+          python3 - <<'PY'
+          import os
+          import tarfile
+          from pathlib import PurePosixPath
+
+          archive_path = os.path.join(os.environ["RUNNER_TEMP"], "artifact.tar")
+          with tarfile.open(archive_path) as archive:
+              files = {PurePosixPath(member.name) for member in archive if member.isfile()}
+
+          environments = ("", "homologacao", "desenvolvimento")
+          entry_files = ("index.html", "css/style.css", "js/app.js")
+          expected = {PurePosixPath(env, path) for env in environments for path in entry_files}
+          missing = expected - files
+          internal = {
+              path for path in files
+              if {".git", ".github"}.intersection(path.parts)
+              or path.name.startswith(".env")
+              or path.match("backup*.json")
+              or path.match("*.nmbackup")
+          }
+          if missing or internal:
+              raise SystemExit(f"Arquivos ausentes: {sorted(missing)}. Arquivos internos: {sorted(internal)}")
+          print(f"Artefato verificado: {len(files)} arquivos, com entradas dos três ambientes.")
+          PY
+
+  deploy:
+    name: Publicar no GitHub Pages
+    needs: package
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: github-pages
+      cancel-in-progress: true
+    steps:
       - name: Publicar
         id: deployment
         uses: actions/deploy-pages@v4
